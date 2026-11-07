@@ -1,0 +1,7 @@
+export function json(data,status=200,headers={}){return Response.json(data,{status,headers:{"Cache-Control":"no-store",...headers}})}
+export function error(message,status=400,code="bad_request"){return json({error:{code,message}},status)}
+export function parseJson(request){return request.json().catch(()=>null)}
+export function requiredString(value,name,maxLength,options={}){if(options.optional&&(value===undefined||value===null))return undefined;if(typeof value!=="string")throw new TypeError(name+" must be a string");const result=value.trim();if(!result||result.length>maxLength)throw new TypeError(name+" must be 1-"+maxLength+" characters");if(options.slug&&!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(result))throw new TypeError(name+" must be a lowercase URL slug");return result}
+export function integer(value,name,min=0,max=2147483647){if(!Number.isInteger(value)||value<min||value>max)throw new TypeError(name+" must be an integer from "+min+" to "+max);return value}
+export function uuid(){return crypto.randomUUID()}
+export function databaseError(err){const message=String(err?.message||"");if(/UNIQUE constraint failed/.test(message))return error("A record with that slug already exists",409,"conflict");if(/maximum of five/.test(message))return error("At most five active administrators are allowed",409,"admin_limit");if(/at least one active owner/.test(message))return error("At least one active owner is required",409,"owner_required");return error("The database operation could not be completed",500,"database_error")}

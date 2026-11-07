@@ -1,0 +1,9 @@
+import {uuid} from "./http.js";
+export const MAX_IMAGE_BYTES=10*1024*1024;
+const TYPES={"image/jpeg":"jpg","image/png":"png","image/webp":"webp"};
+function starts(bytes,values){return values.every((value,index)=>bytes[index]===value)}
+function ascii(bytes,start,end){return String.fromCharCode(...bytes.slice(start,end))}
+export async function validateImage(file){if(!file||typeof file.arrayBuffer!=="function")throw new TypeError("An image file is required");if(file.size<1||file.size>MAX_IMAGE_BYTES)throw new TypeError("Image must be between 1 byte and 10 MB");if(!Object.hasOwn(TYPES,file.type))throw new TypeError("Only JPEG, PNG and WebP images are allowed");const bytes=new Uint8Array(await file.arrayBuffer());let valid=false;if(file.type==="image/jpeg"){valid=bytes.length>=4&&starts(bytes,[255,216,255])&&bytes[bytes.length-2]===255&&bytes[bytes.length-1]===217}else if(file.type==="image/png"){valid=bytes.length>=45&&starts(bytes,[137,80,78,71,13,10,26,10])&&ascii(bytes,12,16)==="IHDR"&&ascii(bytes,bytes.length-8,bytes.length-4)==="IEND"}else{const declared=(bytes[4]|(bytes[5]<<8)|(bytes[6]<<16)|(bytes[7]<<24))>>>0;valid=bytes.length>=30&&starts(bytes,[82,73,70,70])&&ascii(bytes,8,12)==="WEBP"&&declared+8===bytes.length}if(!valid)throw new TypeError("Image content is truncated or does not match its declared file type");return {bytes,extension:TYPES[file.type],contentType:file.type,size:file.size}}
+export function imageKey(serviceId,extension){return "services/"+serviceId+"/"+crypto.randomUUID()+"."+extension}
+export function cleanupStatement(db,{id=uuid(),kind="upload_cleanup",serviceId=null,imageId=null,key,notBefore=new Date().toISOString()}){return db.prepare("INSERT INTO storage_operations(id,kind,service_id,image_id,object_key,state,not_before) VALUES(?,?,?,?,?,'pending',?)").bind(id,kind,serviceId,imageId,key,notBefore)}
+export function futureIso(days=30){return new Date(Date.now()+days*86400000).toISOString()}
