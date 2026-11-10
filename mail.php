@@ -1,7 +1,9 @@
 <?php
 /**
  * Nellai Nexus - Brevo Email Notification Dispatcher
- * Reads API key and settings from mail_config.json
+ * Legacy PHP-hosting fallback. Cloudflare Pages routes /mail.php to
+ * functions/mail.php.js; this fallback reads its API key from the server
+ * environment and never from a public configuration file.
  */
 
 header('Content-Type: application/json; charset=UTF-8');
@@ -20,7 +22,7 @@ if (file_exists($configFile)) {
     $config = json_decode(file_get_contents($configFile), true) ?? [];
 }
 
-$apiKey = $config['brevo_api_key'] ?? '';
+$apiKey = getenv('BREVO_API_KEY') ?: '';
 $adminEmail = $config['admin_notification_email'] ?? 'nellainexus@gmail.com';
 $senderEmail = $config['sender_email'] ?? 'nellainexus@gmail.com';
 $senderName = $config['sender_name'] ?? 'Nellai Nexus';
