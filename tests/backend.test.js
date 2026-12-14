@@ -15,3 +15,50 @@ test("creates, edits, orders, publishes, unpublishes, soft-deletes and restores 
 test("validates payloads, enforces owner deletion and caps accounts at five",async()=>{assert.equal((await req("/api/admin/services",{method:"POST",headers:{...adminHeaders(),"content-type":"application/json"},body:JSON.stringify({name:"Bad",slug:"UPPER"})})).status,400);assert.throws(()=>wrangler("INSERT INTO admins(id,email,role) VALUES ('test-six','six@local.test','editor');"));assert.throws(()=>wrangler("DELETE FROM admins WHERE email='owner@local.test';"));assert.throws(()=>wrangler("UPDATE admin_audit_log SET details='{}' WHERE actor_email='owner@local.test';"))});
 test("uploads, previews, verifies, replaces, versions, orders, restores and deletes images",async()=>{const slug="img-"+crypto.randomUUID().slice(0,8);const c=await req("/api/admin/services",{method:"POST",headers:{...adminHeaders(),"content-type":"application/json"},body:JSON.stringify({name:"Image Test",slug})});const s=(await c.json()).service;const publish=await req("/api/admin/services/"+s.id+"?action=publish",{method:"POST",headers:adminHeaders()});assert.equal(publish.status,200);const png=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,0,73,68,65,84,8,215,99,248,207,192,0,0,3,1,1,0,201,254,146,239,0,0,0,0,73,69,78,68,174,66,96,130]);async function upload(bytes=png,type="image/png"){const f=new FormData();f.append("files",new Blob([bytes],{type}),"image.png");const r=await req("/api/admin/services/"+s.id+"/images",{method:"POST",headers:adminHeaders(),body:f});return r}const up1=await upload();assert.equal(up1.status,201);const first=(await up1.json()).images[0];const up2=await upload();assert.equal(up2.status,201);const second=(await up2.json()).images[0];assert.equal((await req("/api/admin/images/"+first.id+"/preview",{headers:adminHeaders()})).status,200);assert.equal((await req(first.url)).status,200);const repl=new FormData();repl.append("file",new Blob([png],{type:"image/png"}),"replacement.png");const replaced=await req("/api/admin/images/"+first.id,{method:"PUT",headers:adminHeaders(),body:repl});assert.equal(replaced.status,200);const currentUrl=(await replaced.json()).url;assert.equal((await req(first.url)).status,404,"old version URL is rejected");assert.equal((await req(currentUrl)).status,200);const sorted=await req("/api/admin/services/"+s.id+"/images",{method:"PATCH",headers:{...adminHeaders(),"content-type":"application/json"},body:JSON.stringify({order:[{id:second.id,sort_order:0},{id:first.id,sort_order:1}],primary_image_id:second.id})});assert.equal(sorted.status,200);const list=await (await req("/api/admin/services/"+s.id+"/images",{headers:adminHeaders()})).json();assert.equal(list.images.find(x=>x.id===second.id).is_primary,1);const bad=await upload(new TextEncoder().encode("not image"));assert.equal(bad.status,400);assert.equal((await req("/api/admin/images/"+first.id,{method:"DELETE",headers:adminHeaders()})).status,200);assert.equal((await req(currentUrl)).status,404);assert.equal((await req("/api/admin/images/"+first.id+"?action=restore",{method:"POST",headers:adminHeaders()})).status,200);const restored=await (await req("/api/admin/services/"+s.id+"/images",{headers:adminHeaders()})).json();const restoredUrl=restored.images.find(x=>x.id===first.id).url;assert.equal((await req(restoredUrl)).status,200);assert.equal((await req("/api/admin/services/"+s.id,{method:"DELETE",headers:adminHeaders()})).status,200);assert.equal((await req(restoredUrl)).status,404)});
 test("production mode rejects local auth override even with a loopback URL",async()=>{const {adminMiddleware}=await import("../functions/_lib/auth.js");for(const [host,headers]of [["https://site.example",{"x-nn-local-admin":owner}],["http://localhost",{"x-nn-local-admin":owner,"cf-ray":"test"}]]){const result=await adminMiddleware({request:new Request(host+"/api/admin/services",{headers}),env:{APP_RUNTIME_MODE:"production",LOCAL_AUTH_ENABLED:"true"},data:{},next:async()=>new Response("unexpected")});assert.equal(result.status,401)}});
+
+test("uses a non-empty brand fallback for published services without images",async()=>{
+ const slug="fallback-"+crypto.randomUUID().slice(0,8);
+ const created=await req("/api/admin/services",{method:"POST",headers:{...adminHeaders(),"content-type":"application/json"},body:JSON.stringify({name:"Fallback Test Service",slug,description:"No uploaded or repository images"})});
+ assert.equal(created.status,201);
+ const service=(await created.json()).service;
+ assert.equal((await req("/api/admin/services/"+service.id+"?action=publish",{method:"POST",headers:adminHeaders()})).status,200);
+ const listing=await (await req("/api/services")).json();
+ const published=listing.services.find(item=>item.slug===slug);
+ assert.ok(published);
+ assert.deepEqual(published.images,[]);
+ assert.equal(published.display_image_url,"/assets/images/logo.jpg");
+ assert.equal((await req("/api/admin/services/"+service.id,{method:"DELETE",headers:adminHeaders()})).status,200);
+});
+
+test("keeps exactly one primary across repository and R2 image restoration",async()=>{
+ const serviceId="svc_welcome_girls";
+ const headers=adminHeaders();
+ const getImages=async()=>await (await req("/api/admin/services/"+serviceId+"/images",{headers})).json();
+ const initial=await getImages();
+ const repoPrimary=initial.images.find(image=>image.source_kind==="repository"&&image.is_primary===1&&image.status==="active");
+ assert.ok(repoPrimary,"original repository cover image exists");
+ const png=Uint8Array.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,0,73,68,65,84,8,215,99,248,207,192,0,0,3,1,1,0,201,254,146,239,0,0,0,0,73,69,78,68,174,66,96,130]);
+ const form=new FormData();form.append("files",new Blob([png],{type:"image/png"}),"cross-source.png");
+ const upload=await req("/api/admin/services/"+serviceId+"/images",{method:"POST",headers,body:form});
+ assert.equal(upload.status,201);
+ const uploaded=(await upload.json()).images[0];
+ let current=await getImages();
+ const order=current.images.filter(image=>image.status==="active").map((image,index)=>({id:image.id,sort_order:index}));
+ const primaryOrder=order.map((item,index)=>({...item,sort_order:item.id===uploaded.id?0:index+1}));
+ const sorted=await req("/api/admin/services/"+serviceId+"/images",{method:"PATCH",headers:{...headers,"content-type":"application/json"},body:JSON.stringify({order:primaryOrder,primary_image_id:uploaded.id})});
+ assert.equal(sorted.status,200);
+ assert.equal((await req("/api/admin/images/"+repoPrimary.id,{method:"DELETE",headers})).status,200);
+ assert.equal((await req("/api/admin/images/"+repoPrimary.id+"?action=restore",{method:"POST",headers})).status,200);
+ current=await getImages();
+ let active=current.images.filter(image=>image.status==="active");
+ let primaries=active.filter(image=>image.is_primary===1);
+ assert.equal(primaries.length,1);
+ assert.equal(primaries[0].id,uploaded.id,"restoring a repository image preserves the R2 primary");
+ assert.equal((await req("/api/admin/images/"+uploaded.id,{method:"DELETE",headers})).status,200);
+ assert.equal((await req("/api/admin/images/"+uploaded.id+"?action=restore",{method:"POST",headers})).status,200);
+ current=await getImages();
+ active=current.images.filter(image=>image.status==="active");
+ primaries=active.filter(image=>image.is_primary===1);
+ assert.equal(primaries.length,1);
+ assert.equal(primaries[0].id,repoPrimary.id,"restoring R2 preserves the repository primary");
+});
